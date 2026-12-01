@@ -316,11 +316,11 @@
     "kde-rounded-corners": {
       "flake": false,
       "locked": {
-        "lastModified": 1795632744,
-        "narHash": "sha256-aheJeDE7Ouqs6GaJiHrcWWL1ynB2X9g60f6P9PkFBb0=",
+        "lastModified": 1796140928,
+        "narHash": "sha256-T4hK0fIyIowxEL5+7sIL0ER8DRt0cISehKviItqRGis=",
         "owner": "matinlotfali",
         "repo": "KDE-Rounded-Corners",
-        "rev": "047771eb756edd5d3489174e091a558016bf8d55",
+        "rev": "72d9eb60ca9cc27e05bb65d87cfe827c52dac6fb",
         "type": "github"
       },
       "original": {
@@ -373,11 +373,11 @@
     "linux-firmware-latest": {
       "flake": false,
       "locked": {
-        "lastModified": 1796056168,
-        "narHash": "sha256-h695Hi7iD3Y/WJY1VIWU2gFlip3CYly1zgHgXrUxCFA=",
+        "lastModified": 1796140923,
+        "narHash": "sha256-mnMxAZBRbYr4oGPySb2fDIuZBJsEPbgxk3iHsyL5O6U=",
         "ref": "main",
-        "rev": "3c804b10fbda6f0f103cc9007cd7c6a6e5be4c0e",
-        "revCount": 7075,
+        "rev": "337381d930f70b805080ac14a11e4d5de8473563",
+        "revCount": 7084,
         "type": "git",
         "url": "https://gitlab.com/kernel-firmware/linux-firmware.git"
       },
@@ -409,11 +409,11 @@
     },
     "nixos-staging": {
       "locked": {
-        "lastModified": 1796105943,
-        "narHash": "sha256-DAN86jGDSR3oOHjk9mwwROyIEleS778QNDHpsl1UQk0=",
+        "lastModified": 1796136854,
+        "narHash": "sha256-Gy5vBRmAVeF3iZATZ24XspY27WB5wVCFR8FFWjh5g6Q=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "e5906d714e1dafdf4937e92bafae1ff4d0a320c7",
+        "rev": "c7edb10bd7cf63ec862e22d092182779f073484b",
         "type": "github"
       },
       "original": {
@@ -456,11 +456,11 @@
     },
     "nixpkgs-master": {
       "locked": {
-        "lastModified": 1796106024,
-        "narHash": "sha256-I9IJTCzyQv+VH0RlzuNZtPuBnKlEI6HrlkNmZ+1blfk=",
+        "lastModified": 1796141251,
+        "narHash": "sha256-QsHjvkxSiyVJvGaEo/w9JZgK6kFOQD8bhSBTD+jY/II=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "4de5f8cf50c671b69b2d60881704b0d8fdd10aa9",
+        "rev": "d4664a37bbd912cdcc7cf3855c981a27225fc0a7",
         "type": "github"
       },
       "original": {
@@ -520,11 +520,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796106644,
-        "narHash": "sha256-4lcB7MPQJGe8PzxfmDWDUiv4mDiih5x3Y29De2sqL3k=",
+        "lastModified": 1796141209,
+        "narHash": "sha256-raorvspmtq9vNKkg1h1/pmkb3rkOsD/ioBQp3fNsbYk=",
         "owner": "nix-community",
         "repo": "NUR",
-        "rev": "57c832c7ffe9bea0f623e99243b122a16f698591",
+        "rev": "afac89447e176ea847712fdbe71e96319f5cac8c",
         "type": "github"
       },
       "original": {
@@ -742,11 +742,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796091439,
-        "narHash": "sha256-baL50n+CvLKT0xdpLy6iuq/H36OkxoIX8EwZ2IltZAg=",
+        "lastModified": 1796135408,
+        "narHash": "sha256-zZnEZ7sF0VGq9U6ZOkoRAGID/EHuyKXJ4/6gOpvpe1A=",
         "owner": "crmne",
         "repo": "zapfast",
-        "rev": "573b4f6a2a7860d7e9867c64844d771c9b2bafe0",
+        "rev": "3b1cb3c96c3a10d67c5be6d223284f5dfb307831",
         "type": "github"
       },
       "original": {
