@@ -16,23 +16,6 @@
         "type": "github"
       }
     },
-    "aodhclient-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1793384910,
-        "narHash": "sha256-C3D5wqUeUkombQRIZlVBcQSx0k+nNaYRtbFX+Ok/hjc=",
-        "ref": "master",
-        "rev": "fb8148bfc6a731baf1ad228c1db0ef7585a5b422",
-        "revCount": 503,
-        "type": "git",
-        "url": "https://opendev.org/openstack/python-aodhclient.git"
-      },
-      "original": {
-        "ref": "master",
-        "type": "git",
-        "url": "https://opendev.org/openstack/python-aodhclient.git"
-      }
-    },
     "ayugram-desktop": {
       "inputs": {
         "nixpkgs": "nixpkgs",
@@ -75,11 +58,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796064107,
-        "narHash": "sha256-e/yVbkgxLRHw1MFIy5ZyM1JrE1QJ+R5wyHuopJxQSWg=",
+        "lastModified": 1796145011,
+        "narHash": "sha256-VOhXulcar/WGSq+ROTTjgsia7+C5GvlBasA9m74r9a0=",
         "owner": "chaotic-cx",
         "repo": "nyx",
-        "rev": "5f1782fb20ddc50a6be97eccc32ae90932ac3385",
+        "rev": "5058dd5468a9ec6e1fb1803a48ed09db92ff4e64",
         "type": "github"
       },
       "original": {
@@ -265,11 +248,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795827905,
-        "narHash": "sha256-Udjs2j0EkvK+qGXKHRIQwXWRgzNBIl4oXSUktuOzbmQ=",
+        "lastModified": 1796066311,
+        "narHash": "sha256-eJpMNE/0ncEv/deNrr8wxhF4E/LZqHeDFDOkumUoR8c=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "5f5abf5eb8de62d954232f3797b5bf4505656b91",
+        "rev": "84b10ba48b25ae0e8a87867684e5f025f550db58",
         "type": "github"
       },
       "original": {
@@ -373,11 +356,11 @@
     "linux-firmware-latest": {
       "flake": false,
       "locked": {
-        "lastModified": 1796140923,
-        "narHash": "sha256-mnMxAZBRbYr4oGPySb2fDIuZBJsEPbgxk3iHsyL5O6U=",
+        "lastModified": 1796158090,
+        "narHash": "sha256-7IVCsq4o28I2CMZOn4CvBhRQKHXD/uu/fFS6/uDcz9Y=",
         "ref": "main",
-        "rev": "337381d930f70b805080ac14a11e4d5de8473563",
-        "revCount": 7084,
+        "rev": "db6340534242a84ac2e946faafecf6fa8e7fc31b",
+        "revCount": 7088,
         "type": "git",
         "url": "https://gitlab.com/kernel-firmware/linux-firmware.git"
       },
@@ -409,11 +392,11 @@
     },
     "nixos-staging": {
       "locked": {
-        "lastModified": 1796136854,
-        "narHash": "sha256-Gy5vBRmAVeF3iZATZ24XspY27WB5wVCFR8FFWjh5g6Q=",
+        "lastModified": 1796159883,
+        "narHash": "sha256-E3Nj1ndWaDIJT2pkn7yJYS/RH7awA2FYeRpVK+D9j4I=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "c7edb10bd7cf63ec862e22d092182779f073484b",
+        "rev": "c2c7cb739277ff9181c5596ca7769fe20dd41678",
         "type": "github"
       },
       "original": {
@@ -456,11 +439,11 @@
     },
     "nixpkgs-master": {
       "locked": {
-        "lastModified": 1796141251,
-        "narHash": "sha256-QsHjvkxSiyVJvGaEo/w9JZgK6kFOQD8bhSBTD+jY/II=",
+        "lastModified": 1796161842,
+        "narHash": "sha256-oW1sbR8nMkFp8NaEAXnfKtvyskJVekCp2o3MC8qKak0=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "d4664a37bbd912cdcc7cf3855c981a27225fc0a7",
+        "rev": "e405272af8436079aa3ed86a4f2c7aad54ed4244",
         "type": "github"
       },
       "original": {
@@ -520,11 +503,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796141209,
-        "narHash": "sha256-raorvspmtq9vNKkg1h1/pmkb3rkOsD/ioBQp3fNsbYk=",
+        "lastModified": 1796162314,
+        "narHash": "sha256-ArqhGjnYWVZLyVYdfObLe4Cbphv5XoXvTLx70yJIihU=",
         "owner": "nix-community",
         "repo": "NUR",
-        "rev": "afac89447e176ea847712fdbe71e96319f5cac8c",
+        "rev": "5ad4d0f4b8fbf36055ba7d54de402901effcc39c",
         "type": "github"
       },
       "original": {
@@ -536,11 +519,11 @@
     "oh-my-posh-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795678583,
-        "narHash": "sha256-xWloizNdR+1ddrRjrRzWP/0PQ7r2rMHejEBAzk+Z1U8=",
+        "lastModified": 1796155683,
+        "narHash": "sha256-fRTIktlA4EFV37M3capuD4KsHki9kXQ3NtgMtMXZ/Jk=",
         "owner": "JanDeDobbeleer",
         "repo": "oh-my-posh",
-        "rev": "ae06996669b885e315a66af8900d185838a4f97f",
+        "rev": "34b8415a2a523cea61fd24cd7cfc36cba8027b97",
         "type": "github"
       },
       "original": {
@@ -575,7 +558,6 @@
     "root": {
       "inputs": {
         "aml-linux-usb-burn": "aml-linux-usb-burn",
-        "aodhclient-src": "aodhclient-src",
         "ayugram-desktop": "ayugram-desktop",
         "chaotic": "chaotic",
         "flake-parts": "flake-parts",
@@ -608,11 +590,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796037704,
-        "narHash": "sha256-RPXxaeH+QYru3gHcECgrhECLiFpFBjnzrg+/bXbpNQQ=",
+        "lastModified": 1796151532,
+        "narHash": "sha256-63hPYv/hYH04y0RhFwlmJSgnT9QKLQ26Uza3GWH0x5U=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "b444040d9bdb292abbd223922d24d57f7ee8b7cd",
+        "rev": "5543c39be2dcdd4e126736a764789e7ed7af4f74",
         "type": "github"
       },
       "original": {
