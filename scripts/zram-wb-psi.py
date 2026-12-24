@@ -160,7 +160,7 @@ def _trigger_recompress(type_: str, threshold: int = 0) -> bool:
     if not write_sysfs(CFG.recomp_file, val):
         _bump("recompress_failed")
         if _last_errno in (errno.EAGAIN, errno.ENOMEM): log.warning("recompress busy on %s (errno %s); retrying next cycle.", CFG.zram_dev, _last_errno)
-        else: _recomp_available = False; log.warning("recompress rejected on %s; disabling recompression for this run.", CFG.zram_dev)
+        elif open(f"{CFG.zram_sysfs}/initstate").read() == "1\n": _recomp_available = False; log.warning("recompress rejected on %s; disabling recompression for this run.", CFG.zram_dev)
         return False
     _bump("recompress_triggered")
     after = _compr_size()
@@ -237,8 +237,8 @@ def _run_cycle(limiter: "TokenBucket") -> None:
         return
     log.info("Waiting %.1f s for pages to settle …", CFG.idle_mark_sec)
     if _stop_event.wait(CFG.idle_mark_sec): log.info("Shutdown requested mid-settle; aborting this writeback cycle."); return
-    log.info("Attempting idle+huge_idle+huge recompression before writeback on %s …", CFG.zram_dev)
-    _trigger_recompress("idle", 2300); _trigger_recompress("huge_idle"); _mark_idle(); _trigger_recompress("huge")
+    log.info("Attempting idle+huge_idle recompression before writeback on %s …", CFG.zram_dev)
+    _trigger_recompress("idle", 2300); _trigger_recompress("huge_idle"); _mark_idle()
     log.info("Triggering huge_idle+idle+incompressible writeback on %s …", CFG.zram_dev)
     _trigger_writeback("huge_idle"); _trigger_writeback("idle"); _trigger_writeback("incompressible")
     log.info("Compacting zsmalloc pool on %s …", CFG.zram_dev)
