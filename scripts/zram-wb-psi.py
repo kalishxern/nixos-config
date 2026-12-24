@@ -98,7 +98,7 @@ def write_sysfs(path: str, val: str) -> bool:
         with open(path, "w") as fh: fh.write(val)
         _last_errno = 0; return True
     except OSError as exc:
-        _last_errno = exc.errno or -1; log.error("write_sysfs(%r, %r): %s", path, val, exc); _bump("errors"); return False
+        _last_errno = exc.errno or -1; spent = _last_errno == errno.EIO and path == CFG.wb_file and CFG.wb_limit_mb > 0 and _wb_budget_pages() == 0; log.info("Writeback budget on %s is spent.", CFG.zram_dev) if spent else (log.error("write_sysfs(%r, %r): %s", path, val, exc), _bump("errors")); return spent
 
 def _bd_writes() -> int:
     try:
@@ -135,7 +135,7 @@ def _mark_idle() -> bool:
     global _idle_by_age
     val = str(int(CFG.idle_age_sec)) if _idle_by_age else "all"
     if write_sysfs(CFG.idle_file, val): return True
-    if _idle_by_age:
+    if _idle_by_age and open(f"{CFG.zram_sysfs}/initstate").read() == "1\n":
         _idle_by_age = False; log.warning("Age-based idle marking (needs CONFIG_ZRAM_TRACK_ENTRY_ACTIME) rejected by kernel; falling back to blanket 'all' for remaining runtime.")
         return write_sysfs(CFG.idle_file, "all")
     return False
@@ -238,7 +238,7 @@ def _run_cycle(limiter: "TokenBucket") -> None:
     log.info("Waiting %.1f s for pages to settle …", CFG.idle_mark_sec)
     if _stop_event.wait(CFG.idle_mark_sec): log.info("Shutdown requested mid-settle; aborting this writeback cycle."); return
     log.info("Attempting idle+huge_idle+huge recompression before writeback on %s …", CFG.zram_dev)
-    _trigger_recompress("idle", 2300); _trigger_recompress("huge_idle"); _trigger_recompress("huge")
+    _trigger_recompress("idle", 2300); _trigger_recompress("huge_idle"); _mark_idle(); _trigger_recompress("huge")
     log.info("Triggering huge_idle+idle+incompressible writeback on %s …", CFG.zram_dev)
     _trigger_writeback("huge_idle"); _trigger_writeback("idle"); _trigger_writeback("incompressible")
     log.info("Compacting zsmalloc pool on %s …", CFG.zram_dev)
