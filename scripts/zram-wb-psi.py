@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import errno, logging, os, queue, select, signal, sys, threading, time
+import ctypes, errno, logging, os, queue, select, signal, sys, threading, time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -193,7 +193,7 @@ def _trigger_writeback(wb_type: str) -> bool:
 
 def _trigger_compact() -> bool:
     before = _pages_compacted()
-    if not write_sysfs(f"{CFG.zram_sysfs}/compact", "1"): _bump("errors"); return False
+    if not write_sysfs(f"{CFG.zram_sysfs}/compact", "1"): return False
     _bump("compact_triggered")
     after = _pages_compacted()
     freed = (after - before) if (before >= 0 and after >= 0) else -1
@@ -207,9 +207,16 @@ def _ensure_wb_limit() -> None:
     try:
         with open(f"{CFG.zram_sysfs}/writeback_limit_enable") as fh: armed = fh.read().strip() == "1"
     except OSError: return
-    if CFG.wb_limit_mb > 0 and not armed and write_sysfs(f"{CFG.zram_sysfs}/writeback_limit", str(CFG.wb_limit_mb * 256)) and write_sysfs(f"{CFG.zram_sysfs}/writeback_limit_enable", "1"): _last_rearm_ts = time.monotonic(); log.warning("writeback_limit was off after a zram reset; armed %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
+    if CFG.wb_limit_mb > 0 and not armed and write_sysfs(f"{CFG.zram_sysfs}/writeback_limit", str(CFG.wb_limit_mb * 256)) and write_sysfs(f"{CFG.zram_sysfs}/writeback_limit_enable", "1"): _last_rearm_ts = time.clock_gettime(time.CLOCK_BOOTTIME) // 86400; log.warning("writeback_limit was off after a zram reset; armed %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
 
-_last_rearm_ts = time.monotonic()
+_last_rearm_ts = time.clock_gettime(time.CLOCK_BOOTTIME) // 86400
+def _maybe_rearm_wb_budget() -> None:
+    global _last_rearm_ts
+    today = time.clock_gettime(time.CLOCK_BOOTTIME) // 86400
+    if CFG.wb_limit_mb <= 0 or today <= _last_rearm_ts: return
+    remaining = _wb_budget_pages()
+    if remaining < 0 or remaining > int(CFG.wb_limit_mb * 256 * 0.10): return
+    if write_sysfs(f"{CFG.zram_sysfs}/writeback_limit", str(CFG.wb_limit_mb * 256)) and write_sysfs(f"{CFG.zram_sysfs}/writeback_limit_enable", "1"): _last_rearm_ts = today; log.info("writeback_limit re-armed to %d MB on %s (was %.1f MB remaining).", CFG.wb_limit_mb, CFG.zram_dev, remaining / 256.0)
 def _maybe_rearm_wb_budget() -> None:
     global _last_rearm_ts
     if CFG.wb_limit_mb <= 0: return
@@ -326,7 +333,7 @@ def _apply_reload(psi_fh, poller, psi_fd: int):
     return psi_fh, psi_fd
 
 def main() -> int:
-    startup_trigger = _apply_reload_file(CFG)
+    log.warning("mlockall failed (errno %s); the daemon can be swapped out.", ctypes.get_errno()) if ctypes.CDLL(None, use_errno=True).mlockall(7) else log.info("Daemon memory locked in RAM."); startup_trigger = _apply_reload_file(CFG)
     if startup_trigger: CFG.psi_trigger = startup_trigger
     if CFG.hot_reload_path and os.path.exists(CFG.hot_reload_path):
         log.info("Pre-seeded tunables applied at startup from %s (idle_age_sec=%s wb_interval_sec=%s wb_burst=%s idle_mark_sec=%s psi_trigger=%s)", CFG.hot_reload_path, CFG.idle_age_sec, CFG.wb_interval_sec, CFG.wb_burst, CFG.idle_mark_sec, CFG.psi_trigger)
@@ -337,7 +344,7 @@ def main() -> int:
         log.critical("ZRAM device %s not found at %s.", CFG.zram_dev, CFG.zram_sysfs); return 1
     _register_recomp_algo()
     if CFG.wb_limit_mb > 0:
-        write_sysfs(f"{CFG.zram_sysfs}/writeback_limit", str(CFG.wb_limit_mb * 256)); write_sysfs(f"{CFG.zram_sysfs}/writeback_limit_enable", "1"); log.info("writeback_limit armed: %s MB budget on %s until next reset", CFG.wb_limit_mb, CFG.zram_dev)
+        _ensure_wb_limit()
 
     try: psi_fh = open(CFG.psi_path, "r+")
     except OSError as exc:
@@ -373,7 +380,7 @@ def main() -> int:
             with METRICS_LOCK: METRICS.psi_events += 1
             log.debug("PSI event: %s", line.strip())
             try: _event_queue.put_nowait(True)
-            except queue.Full: log.warning("Event queue full – dropping PSI event.")
+            except queue.Full: pass
 
     _stop_event.set()
     worker.join(timeout=CFG.wb_interval_sec + 10.0)
