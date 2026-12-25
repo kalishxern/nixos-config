@@ -3,6 +3,7 @@ import ctypes, errno, logging, os, select, signal, sys, threading, time
 from dataclasses import dataclass, field
 from typing import Optional
 
+PAGE_BYTES = 4096
 PAGES_PER_MB = 256
 SECONDS_PER_DAY = 86400
 WB_SLICE_PAGES = 8192
@@ -87,7 +88,7 @@ class Metrics:
                 ("zram_wb_failures", "counter", "Total writeback failures", self.writebacks_failed),
                 ("zram_wb_errors_total", "counter", "Non-writeback errors (e.g. sysfs I/O)", self.errors),
                 ("zram_wb_last_writeback_timestamp_seconds", "gauge", "Unix epoch timestamp of last writeback", f"{self.last_writeback_ts:.1f}"),
-                ("zram_wb_last_cycle_pages_written", "gauge", "4K pages moved by the most recent writeback cycle (both calls combined)", self.last_cycle_pages_written),
+                ("zram_wb_last_cycle_pages_written", "gauge", "4K pages moved by the most recent writeback cycle", self.last_cycle_pages_written),
                 ("zram_wb_max_cycle_pages_written", "gauge", "Largest single-call page count observed since start", self.max_cycle_pages_written),
                 ("zram_wb_cumulative_pages_written", "counter", "Total 4K pages moved across all writeback calls since start", self.cumulative_pages_written),
                 ("zram_wb_recompress_total", "counter", "Total recompress attempts", self.recompress_triggered),
@@ -206,10 +207,9 @@ def _trigger_recompress(type_: str, threshold: int = 0) -> bool:
         return False
     _bump("recompress_triggered")
     after = _compr_size()
-    saved = before - after if before >= 0 and after >= 0 else -1
-    if saved > 0:
-        with METRICS_LOCK: METRICS.recompress_bytes_saved += saved
-    log.info("%s recompress freed %s bytes in zsmalloc pool on %s", type_, saved if saved >= 0 else "?", CFG.zram_dev)
+    if before >= 0 and after >= 0:
+        with METRICS_LOCK: METRICS.recompress_bytes_saved += max(before - after, 0)
+        log.info("%s recompress: zsmalloc data on %s went from %d to %d bytes, swapping included.", type_, CFG.zram_dev, before, after)
     return True
 
 def _write_back(wb_type: str) -> bool:
@@ -272,13 +272,17 @@ def _ensure_wb_limit() -> None:
     try:
         if _read("writeback_limit_enable") == "1": return
     except OSError: return
-    if _refill_budget(): log.warning("writeback_limit was off after a zram reset; armed %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
+    if _refill_budget(): log.info("writeback_limit armed: %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
 
 def _maybe_rearm_wb_budget() -> None:
     if CFG.wb_limit_mb <= 0 or _boot_day() <= _refill_day: return
     remaining = _wb_budget_pages()
     if not 0 <= remaining <= CFG.wb_limit_mb * PAGES_PER_MB // 10: return
     if _refill_budget(): log.info("writeback_limit re-armed to %d MB on %s (was %.1f MB remaining).", CFG.wb_limit_mb, CFG.zram_dev, remaining / PAGES_PER_MB)
+
+def _ram_pages() -> int: return _read_int("mm_stat") // PAGE_BYTES - _read_int("bd_stat")
+
+def _budget_is_tight() -> bool: return CFG.wb_limit_mb > 0 and _wb_budget_pages() < _ram_pages()
 
 def _flush_metrics() -> None:
     if not CFG.metrics_path: return
@@ -302,13 +306,11 @@ def _writeback_cycle() -> None:
     if _stop_event.wait(CFG.idle_mark_sec):
         log.info("Shutdown requested mid-settle; aborting this writeback cycle.")
         return
-    log.info("Attempting idle+huge_idle recompression before writeback on %s …", CFG.zram_dev)
-    _trigger_recompress("idle", RECOMP_THRESHOLD_BYTES)
-    _trigger_recompress("huge_idle")
-    _mark_idle()
-    log.info("Triggering huge_idle+idle+incompressible writeback on %s …", CFG.zram_dev)
-    for wb_type in ("huge_idle", "idle", "incompressible"): _trigger_writeback(wb_type)
-    log.info("Compacting zsmalloc pool on %s …", CFG.zram_dev)
+    if _budget_is_tight():
+        log.info("Writeback budget on %s cannot take every page in RAM; recompressing first.", CFG.zram_dev)
+        _trigger_recompress("idle", RECOMP_THRESHOLD_BYTES)
+        _mark_idle()
+    _trigger_writeback("idle")
     _trigger_compact()
 
 def _run_cycle(limiter: TokenBucket) -> None:
