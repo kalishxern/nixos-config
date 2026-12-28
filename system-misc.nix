@@ -1,1 +1,0 @@
-{flake.modules.nixos.system-misc={config,pkgs,lib,inputs,modulesPath,pkgs-master,chaotic,...}:{zramSwap={enable=false;};documentation={enable=false;nixos.enable=false;};system.stateVersion="26.05";};}

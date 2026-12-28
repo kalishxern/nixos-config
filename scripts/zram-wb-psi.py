@@ -7,7 +7,8 @@ PAGE_BYTES = 4096
 PAGES_PER_MB = 256
 SECONDS_PER_DAY = 86400
 WB_SLICE_PAGES = 8192
-RECOMP_THRESHOLD_BYTES = 2300
+RECOMP_THRESHOLD_BYTES = 0
+PACE_SHARE = 0.5
 MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4
 
 def _flag(value: str) -> bool: return value not in ("0", "false", "no")
@@ -125,6 +126,21 @@ class TokenBucket:
         self.tokens -= 1.0
         return True
 
+class PagePacer:
+    def __init__(self) -> None:
+        self.tokens = CFG.wb_limit_mb * PAGES_PER_MB * PACE_SHARE
+        self._last = _uptime()
+
+    def available(self) -> int:
+        cap = CFG.wb_limit_mb * PAGES_PER_MB * PACE_SHARE
+        now = _uptime()
+        self.tokens = min(cap, self.tokens + cap * (now - self._last) / SECONDS_PER_DAY)
+        self._last = now
+        return int(self.tokens)
+
+    def spend(self, pages: int) -> None: self.tokens = max(self.tokens - pages, 0.0)
+
+PACER = PagePacer()
 _stop_event = threading.Event()
 _reload_event = threading.Event()
 _psi_pending = threading.Event()
@@ -223,16 +239,20 @@ def _write_back(wb_type: str) -> bool:
 def _write_back_in_slices(wb_type: str) -> bool:
     if CFG.wb_limit_mb <= 0: return _write_back(wb_type)
     left = _wb_budget_pages()
-    while left > 0 and not _stop_event.is_set():
-        size = min(left, WB_SLICE_PAGES)
+    allowed = min(left, PACER.available())
+    while allowed > 0 and not _stop_event.is_set():
+        size = min(allowed, WB_SLICE_PAGES)
         if not _write("writeback_limit", size): return False
         ok = _write_back(wb_type)
         used = size - _wb_budget_pages()
         left -= used
+        allowed -= used
+        PACER.spend(used)
         _write("writeback_limit", max(left, 0))
         if not ok: return False
         if used < size: break
     if left == 0: log.info("Writeback budget on %s is spent.", CFG.zram_dev)
+    elif allowed <= 0: log.info("Writeback paced on %s: %d MB of today's budget kept for later.", CFG.zram_dev, left // PAGES_PER_MB)
     return left >= 0
 
 def _trigger_writeback(wb_type: str) -> bool:
@@ -277,12 +297,11 @@ def _ensure_wb_limit() -> None:
 def _maybe_rearm_wb_budget() -> None:
     if CFG.wb_limit_mb <= 0 or _boot_day() <= _refill_day: return
     remaining = _wb_budget_pages()
-    if not 0 <= remaining <= CFG.wb_limit_mb * PAGES_PER_MB // 10: return
     if _refill_budget(): log.info("writeback_limit re-armed to %d MB on %s (was %.1f MB remaining).", CFG.wb_limit_mb, CFG.zram_dev, remaining / PAGES_PER_MB)
 
 def _ram_pages() -> int: return _read_int("mm_stat") // PAGE_BYTES - _read_int("bd_stat")
 
-def _budget_is_tight() -> bool: return CFG.wb_limit_mb > 0 and _wb_budget_pages() < _ram_pages()
+def _budget_is_tight() -> bool: return CFG.wb_limit_mb > 0 and min(_wb_budget_pages(), PACER.available()) < _ram_pages()
 
 def _flush_metrics() -> None:
     if not CFG.metrics_path: return
