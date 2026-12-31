@@ -7,6 +7,8 @@ PAGE_BYTES = 4096
 PAGES_PER_MB = 256
 SECONDS_PER_DAY = 86400
 WB_SLICE_PAGES = 8192
+WB_MIN_PAGES = 2048
+WB_MIN_REST_SECONDS = 1.0
 RECOMP_THRESHOLD_BYTES = 0
 PACE_SHARE = 0.5
 MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4
@@ -236,12 +238,27 @@ def _write_back(wb_type: str) -> bool:
     log.warning("key=value writeback syntax rejected by kernel; falling back to legacy bare-word form.")
     return _write("writeback", wb_type)
 
+def _stall_total_us() -> int:
+    kind = CFG.psi_trigger.split()[0]
+    with open(CFG.psi_path) as fh: return int(next(line for line in fh if line.startswith(kind)).rpartition("total=")[2])
+
+def _trigger_stall_share() -> float:
+    _, stall_us, window_us = CFG.psi_trigger.split()
+    return int(stall_us) / int(window_us)
+
+def _rest_and_check_eased(stall_before_us: int, started: float) -> bool:
+    if _stop_event.wait(max(time.monotonic() - started, WB_MIN_REST_SECONDS)): return False
+    share = (_stall_total_us() - stall_before_us) / ((time.monotonic() - started) * 1_000_000)
+    return share < _trigger_stall_share() / 2
+
 def _write_back_in_slices(wb_type: str) -> bool:
     if CFG.wb_limit_mb <= 0: return _write_back(wb_type)
     left = _wb_budget_pages()
     allowed = min(left, PACER.available())
+    if allowed < min(left, WB_MIN_PAGES): allowed = 0
     while allowed > 0 and not _stop_event.is_set():
         size = min(allowed, WB_SLICE_PAGES)
+        stall_before_us, started = _stall_total_us(), time.monotonic()
         if not _write("writeback_limit", size): return False
         ok = _write_back(wb_type)
         used = size - _wb_budget_pages()
@@ -250,7 +267,10 @@ def _write_back_in_slices(wb_type: str) -> bool:
         PACER.spend(used)
         _write("writeback_limit", max(left, 0))
         if not ok: return False
-        if used < size: break
+        if used < size or allowed <= 0: break
+        if _rest_and_check_eased(stall_before_us, started):
+            log.info("Memory pressure has eased; the other idle pages on %s stay in zram.", CFG.zram_dev)
+            break
     if left == 0: log.info("Writeback budget on %s is spent.", CFG.zram_dev)
     elif allowed <= 0: log.info("Writeback paced on %s: %d MB of today's budget kept for later.", CFG.zram_dev, left // PAGES_PER_MB)
     return left >= 0
