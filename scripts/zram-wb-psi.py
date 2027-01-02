@@ -1,66 +1,59 @@
-#!/usr/bin/env python3
-import ctypes, errno, logging, os, select, signal, sys, threading, time
+#!/usr/bin/env python
+import ctypes, errno, logging, os, select, signal, sys, time
 from dataclasses import dataclass, field
-from typing import Optional
 
 PAGES_PER_MB = 256
 SECONDS_PER_DAY = 86400
-WRITE_STEP_PAGES = 8192
-SQUEEZE_TICK_SECONDS = 60.0
+WARMUP_AGE_SECONDS = 600
+TICK_SECONDS = 60.0
 CALM_STALL_PERCENT = 1.0
 CALM_CPU_SHARE = 0.25
 MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4
 
 def _flag(value: str) -> bool: return value not in ("0", "false", "no")
 
-@dataclass
+@dataclass(slots=True)
 class Config:
     psi_path: str = "/proc/pressure/memory"
-    psi_trigger: str = "some 200000 1000000"
+    psi_trigger: str = "some 150000 1000000"
     zram_dev: str = "zram0"
     wb_interval_sec: float = 30.0
+    wb_burst: int = 1
+    wb_step_mb: int = 256
+    wb_limit_mb: int = 2048
     idle_age_sec: float = 7200.0
     squeeze_age_sec: float = 86400.0
-    wb_burst: int = 1
-    poll_timeout_ms: int = 5000
-    metrics_path: Optional[str] = None
-    log_level: str = "INFO"
-    hot_reload_path: Optional[str] = None
     recomp_enable: bool = True
     recomp_algo: str = "zstd"
     recomp_max_pages: int = 2048
-    wb_limit_mb: int = 2048
+    metrics_path: str | None = None
+    hot_reload_path: str | None = None
+    log_level: str = "INFO"
 
     @property
     def zram_sysfs(self) -> str: return f"/sys/block/{self.zram_dev}"
 
     @classmethod
-    def from_env(cls) -> "Config":
-        d, env = cls(), os.environ.get
-        d.psi_path = env("ZRAM_WB_PSI_PATH", d.psi_path)
-        d.psi_trigger = env("ZRAM_WB_PSI_TRIGGER", d.psi_trigger)
-        d.zram_dev = env("ZRAM_WB_ZRAM_DEV", d.zram_dev)
-        d.wb_interval_sec = float(env("ZRAM_WB_INTERVAL_SEC", d.wb_interval_sec))
-        d.idle_age_sec = float(env("ZRAM_WB_IDLE_AGE_SEC", d.idle_age_sec))
-        d.squeeze_age_sec = float(env("ZRAM_WB_SQUEEZE_AGE_SEC", d.squeeze_age_sec))
-        d.wb_burst = int(env("ZRAM_WB_BURST", d.wb_burst))
-        d.poll_timeout_ms = int(env("ZRAM_WB_POLL_TIMEOUT_MS", d.poll_timeout_ms))
-        d.metrics_path = env("ZRAM_WB_METRICS_PATH", d.metrics_path)
-        d.log_level = env("ZRAM_WB_LOG_LEVEL", d.log_level)
-        d.hot_reload_path = env("ZRAM_WB_HOT_RELOAD_PATH", d.hot_reload_path)
-        d.recomp_enable = _flag(env("ZRAM_WB_RECOMP_ENABLE", "1"))
-        d.recomp_algo = env("ZRAM_WB_RECOMP_ALGO", d.recomp_algo)
-        d.recomp_max_pages = int(env("ZRAM_WB_RECOMP_MAX_PAGES", d.recomp_max_pages))
-        d.wb_limit_mb = int(env("ZRAM_WB_LIMIT_MB", d.wb_limit_mb))
-        return d
+    def from_env(cls) -> Config:
+        cfg, env = cls(), os.environ.get
+        cfg.psi_path = env("ZRAM_WB_PSI_PATH", cfg.psi_path)
+        cfg.psi_trigger = env("ZRAM_WB_PSI_TRIGGER", cfg.psi_trigger)
+        cfg.zram_dev = env("ZRAM_WB_ZRAM_DEV", cfg.zram_dev)
+        cfg.wb_interval_sec = float(env("ZRAM_WB_INTERVAL_SEC", cfg.wb_interval_sec))
+        cfg.wb_burst = int(env("ZRAM_WB_BURST", cfg.wb_burst))
+        cfg.wb_step_mb = int(env("ZRAM_WB_STEP_MB", cfg.wb_step_mb))
+        cfg.wb_limit_mb = int(env("ZRAM_WB_LIMIT_MB", cfg.wb_limit_mb))
+        cfg.idle_age_sec = float(env("ZRAM_WB_IDLE_AGE_SEC", cfg.idle_age_sec))
+        cfg.squeeze_age_sec = float(env("ZRAM_WB_SQUEEZE_AGE_SEC", cfg.squeeze_age_sec))
+        cfg.recomp_enable = _flag(env("ZRAM_WB_RECOMP_ENABLE", "1"))
+        cfg.recomp_algo = env("ZRAM_WB_RECOMP_ALGO", cfg.recomp_algo)
+        cfg.recomp_max_pages = int(env("ZRAM_WB_RECOMP_MAX_PAGES", cfg.recomp_max_pages))
+        cfg.metrics_path = env("ZRAM_WB_METRICS_PATH", cfg.metrics_path)
+        cfg.hot_reload_path = env("ZRAM_WB_HOT_RELOAD_PATH", cfg.hot_reload_path)
+        cfg.log_level = env("ZRAM_WB_LOG_LEVEL", cfg.log_level)
+        return cfg
 
-CFG = Config.from_env()
-LOG_FORMAT = "%(levelname)s [%(name)s] %(message)s" if "JOURNAL_STREAM" in os.environ else "%(asctime)s %(levelname)s [%(name)s] %(message)s"
-logging.basicConfig(level=getattr(logging, CFG.log_level.upper(), logging.INFO), format=LOG_FORMAT)
-log = logging.getLogger("zram-wb")
-METRICS_LOCK = threading.Lock()
-
-@dataclass
+@dataclass(slots=True)
 class Metrics:
     psi_events: int = 0
     writebacks_triggered: int = 0
@@ -81,43 +74,45 @@ class Metrics:
     start_ts: float = field(default_factory=time.monotonic)
 
     def to_prom(self) -> str:
-        with METRICS_LOCK:
-            rows = (
-                ("zram_wb_psi_events", "counter", "Total PSI memory events observed", self.psi_events),
-                ("zram_wb_writebacks_total", "counter", "Total writeback attempts", self.writebacks_triggered),
-                ("zram_wb_skipped_rate_limited", "counter", "Writebacks skipped due to rate limit", self.writebacks_skipped_rate),
-                ("zram_wb_failures", "counter", "Total writeback failures", self.writebacks_failed),
-                ("zram_wb_errors_total", "counter", "All sysfs write errors", self.errors),
-                ("zram_wb_last_writeback_timestamp_seconds", "gauge", "Unix time of the last writeback that moved pages", f"{self.last_writeback_ts:.1f}"),
-                ("zram_wb_last_cycle_pages_written", "gauge", "4K pages moved by the most recent writeback", self.last_cycle_pages_written),
-                ("zram_wb_max_cycle_pages_written", "gauge", "Largest single writeback since start", self.max_cycle_pages_written),
-                ("zram_wb_cumulative_pages_written", "counter", "Total 4K pages moved since start", self.cumulative_pages_written),
-                ("zram_wb_recompress_total", "counter", "Total squeeze attempts", self.recompress_triggered),
-                ("zram_wb_recompress_failures", "counter", "Total squeeze failures", self.recompress_failed),
-                ("zram_wb_recompress_bytes_saved", "counter", "Bytes freed by squeezing cold pages", self.recompress_bytes_saved),
-                ("zram_wb_recompress_unavailable", "counter", "Squeeze attempts skipped because recompression is off or unregistered", self.recompress_unavailable),
-                ("zram_wb_compact_total", "counter", "Total zsmalloc compaction attempts", self.compact_triggered),
-                ("zram_wb_compact_pages_freed", "counter", "4K pages freed by zsmalloc compaction", self.compact_pages_freed),
-                ("zram_wb_writeback_budget_remaining_mb", "gauge", "Writeback budget left for today", f"{self.wb_budget_remaining_mb:.1f}"),
-                ("zram_wb_uptime_seconds", "gauge", "Daemon uptime", f"{time.monotonic() - self.start_ts:.1f}"),
-            )
+        rows = (
+            ("zram_wb_psi_events", "counter", "Total PSI memory events observed", self.psi_events),
+            ("zram_wb_writebacks_total", "counter", "Total writeback attempts", self.writebacks_triggered),
+            ("zram_wb_skipped_rate_limited", "counter", "Writebacks skipped due to rate limit", self.writebacks_skipped_rate),
+            ("zram_wb_failures", "counter", "Total writeback failures", self.writebacks_failed),
+            ("zram_wb_errors_total", "counter", "All sysfs write errors and unhandled exceptions", self.errors),
+            ("zram_wb_last_writeback_timestamp_seconds", "gauge", "Unix time of the last writeback that moved pages", f"{self.last_writeback_ts:.1f}"),
+            ("zram_wb_last_cycle_pages_written", "gauge", "4K pages moved by the most recent writeback", self.last_cycle_pages_written),
+            ("zram_wb_max_cycle_pages_written", "gauge", "Largest single writeback since start", self.max_cycle_pages_written),
+            ("zram_wb_cumulative_pages_written", "counter", "Total 4K pages moved since start", self.cumulative_pages_written),
+            ("zram_wb_recompress_total", "counter", "Total recompression passes", self.recompress_triggered),
+            ("zram_wb_recompress_failures", "counter", "Total recompression failures", self.recompress_failed),
+            ("zram_wb_recompress_bytes_saved", "counter", "Bytes freed by recompression", self.recompress_bytes_saved),
+            ("zram_wb_recompress_unavailable", "counter", "Passes skipped because recompression is off or unregistered", self.recompress_unavailable),
+            ("zram_wb_compact_total", "counter", "Total zsmalloc compaction attempts", self.compact_triggered),
+            ("zram_wb_compact_pages_freed", "counter", "4K pages freed by zsmalloc compaction", self.compact_pages_freed),
+            ("zram_wb_writeback_budget_remaining_mb", "gauge", "Writeback budget left for today", f"{self.wb_budget_remaining_mb:.1f}"),
+            ("zram_wb_uptime_seconds", "gauge", "Daemon uptime", f"{time.monotonic() - self.start_ts:.1f}"),
+        )
         return "".join(f"# HELP {name} {text}\n# TYPE {name} {kind}\n{name} {value}\n\n" for name, kind, text, value in rows)
 
+CFG = Config.from_env()
+LOG_FORMAT = "%(levelname)s [%(name)s] %(message)s" if "JOURNAL_STREAM" in os.environ else "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+logging.basicConfig(level=getattr(logging, CFG.log_level.upper(), logging.INFO), format=LOG_FORMAT)
+log = logging.getLogger("zram-wb")
 METRICS = Metrics()
-_stop_event = threading.Event()
-_reload_event = threading.Event()
-_psi_pending = threading.Event()
-_recomp_available = True
+TUNABLES = {"idle_age_sec": float, "squeeze_age_sec": float, "wb_interval_sec": float, "wb_burst": int, "wb_step_mb": int, "recomp_enable": _flag}
+_recomp_available = False
+_stop_requested = False
+_reload_requested = False
 _last_errno = 0
-
-def _bump(attr: str) -> None:
-    with METRICS_LOCK: setattr(METRICS, attr, getattr(METRICS, attr) + 1)
 
 def _uptime() -> float: return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 def _boot_day() -> int: return int(_uptime() // SECONDS_PER_DAY)
 
 _refill_day = _boot_day()
+
+def _cold_age() -> int: return int(min(CFG.idle_age_sec, max(WARMUP_AGE_SECONDS, _uptime() / 2)))
 
 def _read(name: str) -> str:
     with open(f"{CFG.zram_sysfs}/{name}") as fh: return fh.read().strip()
@@ -136,10 +131,6 @@ def _pages_compacted() -> int: return _read_int("mm_stat", 6)
 
 def _wb_budget_pages() -> int: return _read_int("writeback_limit")
 
-def _zram_ready() -> bool: return _read("initstate") == "1"
-
-def _budget_used_up() -> bool: return _last_errno == errno.EIO and CFG.wb_limit_mb > 0 and _wb_budget_pages() == 0
-
 def _write(name: str, value: object) -> bool:
     global _last_errno
     path = f"{CFG.zram_sysfs}/{name}"
@@ -149,12 +140,99 @@ def _write(name: str, value: object) -> bool:
         return True
     except OSError as exc:
         _last_errno = exc.errno or -1
-        if name == "writeback" and _budget_used_up(): return True
+        if name == "writeback" and _last_errno == errno.EIO and CFG.wb_limit_mb > 0 and _wb_budget_pages() == 0: return True
         log.error("write_sysfs(%r, %r): %s", path, str(value), exc)
-        _bump("errors")
+        METRICS.errors += 1
         return False
 
 def _mark_idle(age_sec: float) -> bool: return int(_uptime()) > int(age_sec) and _write("idle", int(age_sec))
+
+def _register_recomp_algo() -> None:
+    global _recomp_available
+    _recomp_available = False
+    if not CFG.recomp_enable: return
+    try: listed = _read("recomp_algorithm")
+    except OSError as exc:
+        log.warning("Cannot read recomp_algorithm on %s (%s). Recompression is off for this run.", CFG.zram_dev, exc)
+        return
+    _recomp_available = f"[{CFG.recomp_algo}]" in listed
+    if _recomp_available: log.info("%s is registered for recompression on %s.", CFG.recomp_algo, CFG.zram_dev)
+    else: log.warning("%s is not registered on %s (got %r). Register it in zram-custom before disksize is set.", CFG.recomp_algo, CFG.zram_dev, listed)
+
+def _compact() -> None:
+    before = _pages_compacted()
+    if not _write("compact", 1): return
+    METRICS.compact_triggered += 1
+    freed = _pages_compacted() - before
+    if before >= 0 and freed > 0:
+        METRICS.compact_pages_freed += freed
+        log.info("compact freed %d pages in zsmalloc pool on %s", freed, CFG.zram_dev)
+
+def _recompress(kind: str, age_sec: float) -> None:
+    global _recomp_available
+    if not (CFG.recomp_enable and _recomp_available):
+        METRICS.recompress_unavailable += 1
+        return
+    if not _mark_idle(age_sec): return
+    chunk = f" max_pages={CFG.recomp_max_pages}" if CFG.recomp_max_pages > 0 else ""
+    before = _compr_size()
+    if not _write("recompress", f"type={kind} priority=1{chunk}"):
+        METRICS.recompress_failed += 1
+        if _last_errno not in (errno.EAGAIN, errno.ENOMEM) and _read("initstate") == "1":
+            _recomp_available = False
+            log.warning("The kernel rejected recompress on %s. Recompression is off for this run.", CFG.zram_dev)
+        return
+    METRICS.recompress_triggered += 1
+    after = _compr_size()
+    if 0 <= after < before:
+        METRICS.recompress_bytes_saved += before - after
+        log.info("%s recompress on %s: compressed data went from %d to %d bytes.", kind, CFG.zram_dev, before, after)
+        _compact()
+
+def _refill_budget() -> bool:
+    global _refill_day
+    if not (_write("writeback_limit", CFG.wb_limit_mb * PAGES_PER_MB) and _write("writeback_limit_enable", 1)): return False
+    _refill_day = _boot_day()
+    return True
+
+def _ensure_wb_limit() -> None:
+    if CFG.wb_limit_mb <= 0: return
+    try:
+        if _read("writeback_limit_enable") == "1": return
+    except OSError: return
+    if _refill_budget(): log.info("writeback_limit armed: %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
+
+def _maybe_rearm_wb_budget() -> None:
+    if CFG.wb_limit_mb <= 0 or _boot_day() <= _refill_day: return
+    remaining = _wb_budget_pages()
+    if _refill_budget(): log.info("writeback_limit re-armed to %d MB on %s (was %.1f MB remaining).", CFG.wb_limit_mb, CFG.zram_dev, remaining / PAGES_PER_MB)
+
+def _write_back_cold_pages() -> None:
+    _maybe_rearm_wb_budget()
+    _ensure_wb_limit()
+    limited = CFG.wb_limit_mb > 0
+    budget = _wb_budget_pages() if limited else 0
+    age = _cold_age()
+    if limited and budget <= 0:
+        if budget == 0: _recompress("huge_idle", age)
+        return
+    if not _mark_idle(age): return
+    step = min(budget, CFG.wb_step_mb * PAGES_PER_MB) if CFG.wb_step_mb > 0 else budget
+    if limited and not _write("writeback_limit", step): return
+    before = _bd_writes()
+    ok = _write("writeback", "type=idle")
+    moved = max(_bd_writes() - before, 0) if before >= 0 else 0
+    if limited: _write("writeback_limit", max(budget - moved, 0))
+    if ok: METRICS.writebacks_triggered += 1
+    else: METRICS.writebacks_failed += 1
+    METRICS.last_cycle_pages_written = moved
+    METRICS.cumulative_pages_written += moved
+    METRICS.max_cycle_pages_written = max(METRICS.max_cycle_pages_written, moved)
+    if not moved: return
+    METRICS.last_writeback_ts = time.time()
+    log.info("idle writeback moved %d pages (%d KB) older than %d s on %s", moved, moved * 4, age, CFG.zram_dev)
+    if limited and moved >= budget: log.info("The writeback budget on %s is spent until the next day.", CFG.zram_dev)
+    _compact()
 
 def _cpu_ticks() -> tuple[int, int]:
     with open("/proc/stat") as fh: ticks = [int(part) for part in fh.readline().split()[1:9]]
@@ -189,132 +267,25 @@ class TokenBucket:
         self.tokens -= 1.0
         return True
 
-def _register_recomp_algo() -> None:
-    global _recomp_available
-    _recomp_available = False
-    if not CFG.recomp_enable: return
-    try: listed = _read("recomp_algorithm")
-    except OSError as exc:
-        log.warning("Cannot read recomp_algorithm on %s (%s). Squeezing is off for this run.", CFG.zram_dev, exc)
-        return
-    _recomp_available = f"[{CFG.recomp_algo}]" in listed
-    if _recomp_available: log.info("%s is registered for squeezing on %s.", CFG.recomp_algo, CFG.zram_dev)
-    else: log.warning("%s is not registered on %s (got %r). Register it in zram-custom before disksize is set.", CFG.recomp_algo, CFG.zram_dev, listed)
-
-def _compact() -> None:
-    before = _pages_compacted()
-    if not _write("compact", 1): return
-    _bump("compact_triggered")
-    freed = _pages_compacted() - before
-    if before >= 0 and freed > 0:
-        with METRICS_LOCK: METRICS.compact_pages_freed += freed
-        log.info("compact freed %d pages in zsmalloc pool on %s", freed, CFG.zram_dev)
-
-def _squeeze_cold_pages() -> None:
-    global _recomp_available
-    if not (CFG.recomp_enable and _recomp_available):
-        _bump("recompress_unavailable")
-        return
-    if not _mark_idle(CFG.squeeze_age_sec): return
-    chunk = f" max_pages={CFG.recomp_max_pages}" if CFG.recomp_max_pages > 0 else ""
-    before = _compr_size()
-    if not _write("recompress", f"type=idle priority=1{chunk}"):
-        _bump("recompress_failed")
-        if _last_errno not in (errno.EAGAIN, errno.ENOMEM) and _zram_ready():
-            _recomp_available = False
-            log.warning("The kernel rejected recompress on %s. Squeezing is off for this run.", CFG.zram_dev)
-        return
-    _bump("recompress_triggered")
-    after = _compr_size()
-    if 0 <= after < before:
-        with METRICS_LOCK: METRICS.recompress_bytes_saved += before - after
-        log.info("Squeezed cold pages on %s: compressed data went from %d to %d bytes.", CFG.zram_dev, before, after)
-        _compact()
-
-def _refill_budget() -> bool:
-    global _refill_day
-    if not (_write("writeback_limit", CFG.wb_limit_mb * PAGES_PER_MB) and _write("writeback_limit_enable", 1)): return False
-    _refill_day = _boot_day()
-    return True
-
-def _ensure_wb_limit() -> None:
-    if CFG.wb_limit_mb <= 0: return
-    try:
-        if _read("writeback_limit_enable") == "1": return
-    except OSError: return
-    if _refill_budget(): log.info("writeback_limit armed: %s MB on %s.", CFG.wb_limit_mb, CFG.zram_dev)
-
-def _maybe_rearm_wb_budget() -> None:
-    if CFG.wb_limit_mb <= 0 or _boot_day() <= _refill_day: return
-    remaining = _wb_budget_pages()
-    if _refill_budget(): log.info("writeback_limit re-armed to %d MB on %s (was %.1f MB remaining).", CFG.wb_limit_mb, CFG.zram_dev, remaining / PAGES_PER_MB)
-
-def _write_back_cold_pages() -> None:
-    _maybe_rearm_wb_budget()
-    _ensure_wb_limit()
-    limited = CFG.wb_limit_mb > 0
-    budget = _wb_budget_pages() if limited else 0
-    if limited and budget <= 0: return
-    if not _mark_idle(CFG.idle_age_sec): return
-    before = _bd_writes()
-    if limited and not _write("writeback_limit", min(budget, WRITE_STEP_PAGES)): return
-    ok = _write("writeback", "type=idle")
-    moved = max(_bd_writes() - before, 0) if before >= 0 else 0
-    if limited: _write("writeback_limit", max(budget - moved, 0))
-    _bump("writebacks_triggered" if ok else "writebacks_failed")
-    with METRICS_LOCK:
-        METRICS.last_cycle_pages_written = moved
-        METRICS.cumulative_pages_written += moved
-        METRICS.max_cycle_pages_written = max(METRICS.max_cycle_pages_written, moved)
-        if moved: METRICS.last_writeback_ts = time.time()
-    if not moved: return
-    log.info("idle writeback moved %d pages (%d KB) on %s", moved, moved * 4, CFG.zram_dev)
-    if limited and moved >= budget: log.info("The writeback budget on %s is spent until the next day.", CFG.zram_dev)
-    _compact()
-
 def _on_pressure(limiter: TokenBucket) -> None:
+    METRICS.psi_events += 1
     if limiter.consume(): _write_back_cold_pages()
-    else: _bump("writebacks_skipped_rate")
+    else: METRICS.writebacks_skipped_rate += 1
 
-def _squeeze_when_calm(probe: CalmProbe) -> None:
-    if probe.calm() and _uptime() > CFG.squeeze_age_sec: _squeeze_cold_pages()
+def _on_tick(probe: CalmProbe) -> None:
+    if probe.calm() and _uptime() > CFG.squeeze_age_sec: _recompress("idle", CFG.squeeze_age_sec)
 
 def _flush_metrics() -> None:
     if not CFG.metrics_path: return
     try:
         budget = _wb_budget_pages()
-        if budget >= 0:
-            with METRICS_LOCK: METRICS.wb_budget_remaining_mb = budget / PAGES_PER_MB
+        if budget >= 0: METRICS.wb_budget_remaining_mb = budget / PAGES_PER_MB
         with open(f"{CFG.metrics_path}.tmp", "w") as fh: fh.write(METRICS.to_prom())
         os.replace(f"{CFG.metrics_path}.tmp", CFG.metrics_path)
     except Exception as exc:
         log.warning("Failed to write metrics: %s", exc)
 
-def _worker() -> None:
-    limiter, probe = TokenBucket(), CalmProbe()
-    next_squeeze = time.monotonic() + SQUEEZE_TICK_SECONDS
-    while not _stop_event.is_set():
-        pressed = _psi_pending.wait(max(next_squeeze - time.monotonic(), 0.0))
-        if _stop_event.is_set(): break
-        try:
-            if pressed: _on_pressure(limiter)
-            if time.monotonic() >= next_squeeze:
-                next_squeeze = time.monotonic() + SQUEEZE_TICK_SECONDS
-                _squeeze_when_calm(probe)
-        except Exception:
-            log.exception("Unhandled exception mid-cycle on %s. The worker stays alive.", CFG.zram_dev)
-            _bump("errors")
-        if pressed: _psi_pending.clear()
-        _flush_metrics()
-    log.info("Worker thread exiting.")
-
-def _lock_memory() -> None:
-    if ctypes.CDLL(None, use_errno=True).mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT): log.warning("mlockall failed (errno %s). The daemon can be swapped out.", ctypes.get_errno())
-    else: log.info("Daemon memory locked in RAM.")
-
-TUNABLES = {"idle_age_sec": float, "squeeze_age_sec": float, "wb_interval_sec": float, "wb_burst": int, "recomp_enable": _flag}
-
-def _apply_reload_file(cfg: Config) -> Optional[str]:
+def _apply_reload_file(cfg: Config) -> str | None:
     if not cfg.hot_reload_path or not os.path.exists(cfg.hot_reload_path): return None
     try:
         with open(cfg.hot_reload_path) as fh: lines = fh.read().splitlines()
@@ -332,8 +303,7 @@ def _apply_reload_file(cfg: Config) -> Optional[str]:
             except ValueError as exc: log.warning("Reload: bad value for %s=%r ignored: %s", key, value, exc)
     return trigger
 
-def _describe_tunables() -> str:
-    return f"idle_age_sec={CFG.idle_age_sec} squeeze_age_sec={CFG.squeeze_age_sec} wb_interval_sec={CFG.wb_interval_sec} wb_burst={CFG.wb_burst}"
+def _describe_tunables() -> str: return " ".join(f"{key}={getattr(CFG, key)}" for key in TUNABLES)
 
 def _open_psi(trigger: str):
     fh = open(CFG.psi_path, "r+b", buffering=0)
@@ -363,33 +333,43 @@ def _apply_reload(psi_fh, poller):
     log.info("PSI trigger swapped live, no restart: %s", trigger)
     return new_fh
 
-def _on_psi_event(psi_fh) -> None:
-    psi_fh.seek(0)
-    log.debug("PSI event: %s", psi_fh.read(128).decode().partition("\n")[0])
-    with METRICS_LOCK: METRICS.psi_events += 1
-    _psi_pending.set()
-
-def _watch_psi(psi_fh, wake_r: int):
-    poller = select.poll()
-    poller.register(psi_fh.fileno(), select.POLLPRI)
-    poller.register(wake_r, select.POLLIN)
-    while not _stop_event.is_set():
-        try: events = poller.poll(CFG.poll_timeout_ms)
-        except (OSError, ValueError): break
-        if _reload_event.is_set():
-            _reload_event.clear()
-            psi_fh = _apply_reload(psi_fh, poller)
-        for fd, flag in events:
-            if fd == wake_r: os.read(wake_r, 4096)
-            elif fd == psi_fh.fileno() and flag & select.POLLPRI: _on_psi_event(psi_fh)
-    return psi_fh
+def _lock_memory() -> None:
+    if ctypes.CDLL(None, use_errno=True).mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT): log.warning("mlockall failed (errno %s). The daemon can be swapped out.", ctypes.get_errno())
+    else: log.info("Daemon memory locked in RAM.")
 
 def _on_stop(_signum: int, _frame: object) -> None:
-    _stop_event.set()
-    log.info("Received termination signal. Shutting down.")
+    global _stop_requested
+    _stop_requested = True
 
 def _on_reload(_signum: int, _frame: object) -> None:
-    _reload_event.set()
+    global _reload_requested
+    _reload_requested = True
+
+def _serve(psi_fh, poller, wake_r: int, tick: int):
+    global _reload_requested
+    limiter, probe = TokenBucket(), CalmProbe()
+    while not _stop_requested:
+        events = poller.poll()
+        if _reload_requested:
+            _reload_requested = False
+            psi_fh = _apply_reload(psi_fh, poller)
+        for fd, flags in events:
+            try:
+                if fd == wake_r: os.read(wake_r, 4096)
+                elif fd == tick:
+                    os.read(tick, 8)
+                    _on_tick(probe)
+                elif fd != psi_fh.fileno(): continue
+                elif flags & select.POLLERR:
+                    log.critical("The PSI trigger on %s stopped working.", CFG.psi_path)
+                    return psi_fh, 1
+                elif flags & select.POLLPRI: _on_pressure(limiter)
+            except Exception:
+                log.exception("Unhandled exception mid-cycle on %s. The daemon stays alive.", CFG.zram_dev)
+                METRICS.errors += 1
+        _flush_metrics()
+    log.info("Received termination signal. Shutting down.")
+    return psi_fh, 0
 
 def main() -> int:
     signal.signal(signal.SIGTERM, _on_stop)
@@ -413,24 +393,22 @@ def main() -> int:
         log.critical("Cannot register PSI trigger %r on %s: %s", CFG.psi_trigger, CFG.psi_path, exc)
         return 1
     log.info("PSI trigger registered: %s", CFG.psi_trigger)
-    wake_r, wake_w = os.pipe()
-    os.set_blocking(wake_w, False)
+    wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     signal.set_wakeup_fd(wake_w)
-    worker = threading.Thread(target=_worker, name="wb-worker")
-    worker.start()
+    tick = os.timerfd_create(time.CLOCK_MONOTONIC, flags=os.TFD_CLOEXEC)
+    os.timerfd_settime(tick, initial=TICK_SECONDS, interval=TICK_SECONDS)
+    poller = select.poll()
+    poller.register(psi_fh.fileno(), select.POLLPRI)
+    poller.register(wake_r, select.POLLIN)
+    poller.register(tick, select.POLLIN)
     _flush_metrics()
-    psi_fh = _watch_psi(psi_fh, wake_r)
-    _stop_event.set()
-    _psi_pending.set()
-    worker.join(timeout=CFG.wb_interval_sec + 10.0)
-    if worker.is_alive(): log.warning("The worker is still busy after the grace period. The process waits until it finishes.")
-    worker.join()
-    log.info("Flushing final metrics.")
+    psi_fh, code = _serve(psi_fh, poller, wake_r, tick)
     _flush_metrics()
+    signal.set_wakeup_fd(-1)
+    for fd in (wake_r, wake_w, tick): os.close(fd)
     psi_fh.close()
-    os.close(wake_r)
-    log.info("Exited cleanly.")
-    return 0
+    log.info("Exited.")
+    return code
 
 if __name__ == "__main__":
     sys.exit(main())
